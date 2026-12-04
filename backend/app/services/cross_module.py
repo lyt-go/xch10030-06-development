@@ -455,3 +455,141 @@ def cross_snapshot() -> dict[str, Any]:
         sn[name] = {"total": len(rows), "by_status": by_status,
                      "abnormal": sum(1 for r in rows if r.get("abnormal"))}
     return sn
+
+
+# ── 标准换版例外办理链路 ───────────────────────────────────────────
+
+
+def _standard_service():
+    from app.services import service_for
+    return service_for("standard_reg")
+
+
+def standard_applicability(code: str, business_date: str) -> dict[str, Any]:
+    """回到标准管理核对适用日期：某标准在指定业务日期是否适用。"""
+    return _standard_service().check_applicability(code, business_date)
+
+
+def historical_standard(accept_id: int) -> dict[str, Any]:
+    """按旧单查询确已采用的历史标准及原结论（切换前已确认工序可追溯）。"""
+    return _standard_service().historical_standard_for_accept(accept_id)
+
+
+def rework_scope(code: str, business_date: str | None = None) -> dict[str, Any]:
+    """查询这次返工仍可办理的范围。
+
+    依据已签发裁定单汇总：哪些跨期返工工序仍可沿用原标准办理、
+    哪些换版后新增工序须按新标准、是否还有待核定返工材料。
+    """
+    applicability = _standard_service().check_applicability(code, business_date or "2026-12-04")
+    # 查询旧标准时，同时找出替代它的新版标准，使换版后转按新标准办理的工序也可见
+    replacements = [
+        s.get("标准编号") for s in _rows("standard_reg")
+        if s.get("替代版本") == code and s.get("标准编号")
+    ]
+    related_codes = {code, *replacements}
+    rulings = [
+        r for r in _rows("standard_ruling")
+        if r.get("status") == "已签发"
+        and (r.get("适用标准编号") in related_codes or r.get("原标准编号") == code)
+    ]
+    reworkable: list[dict[str, Any]] = []
+    new_scope: list[dict[str, Any]] = []
+    pending_materials: list[dict[str, Any]] = []
+    for ruling in rulings:
+        item = {
+            "裁定单": f"RUL-{ruling['id']:03d}",
+            "关联藏品": ruling.get("关联藏品"),
+            "工序名称": ruling.get("工序名称"),
+            "适用类型": ruling.get("适用类型"),
+            "适用标准编号": ruling.get("适用标准编号"),
+            "返工发生日期": ruling.get("返工发生日期"),
+            "适用范围说明": ruling.get("适用范围说明"),
+        }
+        if ruling.get("适用类型") in ("跨期返工", "原已验", "复验汇总"):
+            reworkable.append(item)
+        else:
+            new_scope.append(item)
+        material = str(ruling.get("待核定返工材料") or "").strip()
+        if material and material not in ("无", "没有", "无待核定"):
+            pending_materials.append({**item, "待核定返工材料": material})
+
+    return {
+        "标准编号": code,
+        "业务日期": business_date,
+        "标准适用性": applicability,
+        "可沿用原标准办理的返工工序": reworkable,
+        "须按新标准办理的新增工序": new_scope,
+        "待核定返工材料": pending_materials,
+        "仍可办理": len(reworkable) > 0,
+        "说明": (
+            "跨期返工/原已验工序在裁定范围内可继续按原标准办理；"
+            "换版后新增工序须按新标准并具备可复核适用范围"
+        ),
+    }
+
+
+def reinspection_request(artifact: str) -> dict[str, Any]:
+    """同一藏品的复验请求：汇总原已验、跨期返工、换版后新增三类工序。
+
+    返回复验覆盖的验收工序、各自的裁定依据、原标准/适用标准、
+    原结论以及是否还有待核定返工材料。
+    """
+    rulings = [
+        r for r in _rows("standard_ruling")
+        if r.get("status") == "已签发"
+        and artifact in str(r.get("关联藏品", ""))
+    ]
+    accepts = [
+        a for a in _rows("restore_accept")
+        if artifact in str(a.get("关联藏品", "")) or artifact in str(a.get("关联方案", ""))
+    ]
+
+    groups: dict[str, list[dict[str, Any]]] = {
+        "原已验": [], "跨期返工": [], "换版新增": [], "复验汇总": [],
+    }
+    for ruling in rulings:
+        related_accept = next(
+            (a for a in accepts
+             if ruling.get("关联验收记录ID") is not None
+             and int(a.get("id", -1)) == int(ruling["关联验收记录ID"])),
+            None,
+        )
+        groups.setdefault(ruling.get("适用类型", "复验汇总"), []).append({
+            "裁定单": f"RUL-{ruling['id']:03d}",
+            "适用类型": ruling.get("适用类型"),
+            "工序名称": ruling.get("工序名称"),
+            "适用标准编号": ruling.get("适用标准编号"),
+            "原标准编号": ruling.get("原标准编号"),
+            "原验收结论": ruling.get("原验收结论")
+            or (related_accept.get("验收结果") if related_accept else None),
+            "原验收日期": ruling.get("原验收日期")
+            or (related_accept.get("验收日期") if related_accept else None),
+            "返工发生日期": ruling.get("返工发生日期"),
+            "待核定返工材料": ruling.get("待核定返工材料"),
+            "适用范围说明": ruling.get("适用范围说明"),
+        })
+
+    pending_material_count = sum(
+        1 for r in rulings
+        if str(r.get("待核定返工材料") or "").strip() not in ("", "无", "没有", "无待核定")
+    )
+    return {
+        "藏品": artifact,
+        "裁定单数量": len(rulings),
+        "验收工序数量": len(accepts),
+        "原已验工序": groups["原已验"] + groups["复验汇总"],
+        "跨期返工工序": groups["跨期返工"],
+        "换版后新增工序": groups["换版新增"],
+        "待核定返工材料数": pending_material_count,
+        "可提交复验": pending_material_count == 0 and len(rulings) > 0,
+        "验收记录": [
+            {
+                "id": a["id"], "验收项目": a.get("验收项目"),
+                "验收类型": a.get("验收类型", "初次验收"),
+                "验收标准": a.get("验收标准"), "status": a.get("status"),
+                "关联裁定单": a.get("关联裁定单", ""),
+            }
+            for a in accepts
+        ],
+    }

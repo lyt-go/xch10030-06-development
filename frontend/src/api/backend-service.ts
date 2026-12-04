@@ -1,4 +1,4 @@
-import { request } from './client'
+import { fetchJson, request } from './client'
 import { moduleMeta } from '@/data/modules'
 import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
 
@@ -67,4 +67,31 @@ export async function loadOverview(): Promise<OverviewResult> {
   const response = await request('/api/overview')
   if (!response.ok) throw new Error('运营概览读取失败')
   return await response.json()
+}
+
+// ── 标准换版例外办理：跨模块查询 ───────────────────────────────────
+
+export async function checkStandardApplicability(
+  code: string,
+  businessDate: string,
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams({ code, business_date: businessDate })
+  return await fetchJson(`/api/cross/standard-applicability?${query.toString()}`)
+}
+
+export async function fetchHistoricalStandard(acceptId: number): Promise<Record<string, unknown>> {
+  return await fetchJson(`/api/cross/historical-standard/${acceptId}`)
+}
+
+export async function fetchReworkScope(
+  code: string,
+  businessDate: string,
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams({ code, business_date: businessDate })
+  return await fetchJson(`/api/cross/rework-scope?${query.toString()}`)
+}
+
+export async function fetchReinspectionRequest(artifact: string): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams({ artifact })
+  return await fetchJson(`/api/cross/reinspection-request?${query.toString()}`)
 }

@@ -152,3 +152,36 @@ def system_health() -> dict[str, Any]:
 def cross_snapshot() -> dict[str, Any]:
     """全局跨模块数据快照，供前端仪表板使用"""
     return cross.cross_snapshot()
+
+
+# ── 标准换版例外办理：适用日期核对、历史标准、返工范围、复验请求 ─────
+
+
+@cross_router.get("/standard-applicability")
+def standard_applicability(
+    code: str = Query(..., description="标准编号"),
+    business_date: str = Query(..., description="业务日期 YYYY-MM-DD"),
+) -> dict[str, Any]:
+    """回到标准管理核对适用日期：该标准在业务日期当天是否处于适用窗口。"""
+    return cross.standard_applicability(code, business_date)
+
+
+@cross_router.get("/historical-standard/{accept_id}")
+def historical_standard(accept_id: int) -> dict[str, Any]:
+    """按旧验收单查询确已采用的历史标准及原结论。"""
+    return cross.historical_standard(accept_id)
+
+
+@cross_router.get("/rework-scope")
+def rework_scope(
+    code: str = Query(..., description="标准编号"),
+    business_date: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """查询本次返工在裁定单范围内仍可办理的工序与待核定材料。"""
+    return cross.rework_scope(code, business_date)
+
+
+@cross_router.get("/reinspection-request")
+def reinspection_request(artifact: str = Query(..., description="藏品名称或编号")) -> dict[str, Any]:
+    """同一藏品的复验请求：原已验、跨期返工、换版后新增工序一次汇总。"""
+    return cross.reinspection_request(artifact)
